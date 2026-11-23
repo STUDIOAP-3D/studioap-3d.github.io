@@ -111707,6 +111707,7 @@ export { createViewer };
             await applyData(d, true);
             pendingView = (d.view && typeof d.view === 'object') ? d.view : null;
             await startupView();
+            await autoPivot(true);
             toast('Projet « ' + f.name.replace(/\.html?$/i, '') + ' » ouvert ✔');
         } catch (err) {
             console.warn('Ouverture du projet', err);
@@ -111825,9 +111826,17 @@ export { createViewer };
         refreshSceneBounds();
         await waitLoaded();
         refreshSceneBounds();
-        const v = pendingView; pendingView = null;
+        let v = pendingView; pendingView = null;
+        // la page s'ouvre toujours sur le premier point de vue enregistré (position, focale, et vue orthographique le cas échéant)
+        const v0 = views.length ? views[0] : null;
+        if (v0 && Array.isArray(v0.p) && Array.isArray(v0.t)) {
+            v = { p: v0.p, t: v0.t, x: 1 };
+            if (v0.f > 0 && Math.abs(v0.f - focal) > 0.001) applyFocal(v0.f);
+        }
+        const startOrtho = !!(v0 && v0.o > 0 && !READONLY && !MEASURE && window.__sseSetPose);
         try {
-            if (v && Array.isArray(v.p) && Array.isArray(v.t) && window.__sseGoto) {
+            if (startOrtho) orthoGoto(v0);
+            else if (v && Array.isArray(v.p) && Array.isArray(v.t) && window.__sseGoto) {
                 // la caméra garde sa position enregistrée et regarde le centre de la scène : c’est le centre d’orbite
                 const B = window.__sseBound;
                 let t = v.t;
@@ -111835,7 +111844,7 @@ export { createViewer };
                     const c = B.center;
                     if (Math.hypot(c.x - v.p[0], c.y - v.p[1], c.z - v.p[2]) > 0.05) t = [c.x, c.y, c.z];
                 }
-                window.__sseGoto(v.p, t);
+                (window.__sseSetPose || window.__sseGoto)(v.p, t);      // pose instantanée : pas d’animation qui serait interrompue par le clic de pivot
             }
             else handle.events.fire('inputEvent', 'frame');
         } catch (e) { try { handle.events.fire('inputEvent', 'frame'); } catch (e2) { /* ignore */ } }
@@ -112744,6 +112753,30 @@ export { createViewer };
         hint.querySelector('button').addEventListener('click', close);
         root.appendChild(hint);
         try { handle.events.on('orbitTarget:set', close); } catch (e) { /* ignore */ }
+    }
+    /* ---------- à l'ouverture : « clic gauche » automatique au centre de l'écran = point de pivot de l'orbite ----------
+       Même effet qu'un clic dans la 3D (le viewer prend le point de la surface au centre comme pivot). Le message ci-dessus
+       n'apparaît plus que si ce clic automatique n'a pas pu se faire (scène non visible au centre, mode caméra différent…). */
+    async function autoPivot(force) {
+        if ((!force && !SAVED) || !hasSplat()) return false;
+        const picker = handle.picker, ev = handle.events;
+        if (!picker || !ev) { showPivotHint(); return false; }
+        await new Promise((r) => setTimeout(r, 600));                  // laisse finir la mise en place de la caméra et le tri du splat
+        for (let k = 0; k < 12; k++) {
+            if (orthoOn) return false;                                   // première vue orthographique : pas de pivot d’orbite
+            if (handle.state && handle.state.cameraMode && handle.state.cameraMode !== 'orbit') return false;
+            try {
+                const res = await picker.pickSurface(0.5, 0.5);          // centre de l'écran
+                if (res && res.position) {
+                    ev.fire('orbitTarget:set', res.position, res.normal || new V3(0, 1, 0));
+                    ev.fire('pick', res.position);                       // identique au clic gauche du viewer
+                    return true;
+                }
+            } catch (e) { /* on réessaie */ }
+            await new Promise((r) => setTimeout(r, 400));
+        }
+        showPivotHint();
+        return false;
     }
     async function startupFocal() {
         await waitLoaded();
@@ -114181,7 +114214,7 @@ ${calibrated ? '<div class="mctl"><button data-act="real">Taille réelle (selon 
     refreshPanel();
     syncNotes();
     syncHandles();
-    restoreModels().then(() => { if (MEASURE) lock.m = models.length; }).then(startupFocal).then(startupView).then(showPivotHint)
+    restoreModels().then(() => { if (MEASURE) lock.m = models.length; }).then(startupFocal).then(startupView).then(() => autoPivot(false))
         .catch((e) => { console.warn('Démarrage :', e); toast('Erreur au chargement : ' + ((e && e.message) || e)); })
         .then(() => { if (window.__sseLoadError) { toast('Données de la sauvegarde illisibles : ' + window.__sseLoadError); window.__sseLoadError = null; } });
     if (pendingLight) {
